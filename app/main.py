@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException, Response, Depends
 import os
 import requests
 import json
+from app.netbox_client import id_cluster_docker_local, creer_vm, trouver_vm, changer_statut_vm, supprimer_vm
 from typing import Literal
 from pydantic import BaseModel, Field
 from app.securite import exiger_lecture, exiger_admin
@@ -87,6 +88,7 @@ async def creerConteneur(demande: ConteneurACreer, role: str = Depends(exiger_ad
     requests.post(DOCKER + f"/containers/{id}/start", timeout=10).raise_for_status()
 
     data = requests.get(DOCKER + f"/containers/{id}/json", timeout=5).json()
+    creer_vm(data["Name"].lstrip("/"), id_cluster_docker_local())
     return {
         "id": data["Id"],
         "name": data["Name"].lstrip("/"),
@@ -96,13 +98,16 @@ async def creerConteneur(demande: ConteneurACreer, role: str = Depends(exiger_ad
 
 @app.post("/containers/{id}/stop")
 async def arreterConteneur(id: str, role: str = Depends(exiger_admin)):
-    get_managed_container(id)
+    conteneur = get_managed_container(id)
     response = requests.post(DOCKER + f"/containers/{id}/stop", params={"t": 2}, timeout=30)
     if response.status_code == 304:
         raise HTTPException(status_code=409)
     response.raise_for_status()
 
     data = requests.get(DOCKER + f"/containers/{id}/json", timeout=5).json()
+    vm = trouver_vm(conteneur["Name"].lstrip("/"), id_cluster_docker_local())
+    if vm:
+      changer_statut_vm(vm["id"], "offline")
     return {
         "id": data["Id"],
         "name": data["Name"].lstrip("/"),
@@ -113,13 +118,16 @@ async def arreterConteneur(id: str, role: str = Depends(exiger_admin)):
 
 @app.post("/containers/{id}/start")
 async def demarrerConteneur(id: str, role: str = Depends(exiger_admin)):
-    get_managed_container(id)
+    conteneur = get_managed_container(id)
     response = requests.post(DOCKER + f"/containers/{id}/start", timeout=10)
     if response.status_code == 304:
         raise HTTPException(status_code=409)
     response.raise_for_status()
 
     data = requests.get(DOCKER + f"/containers/{id}/json", timeout=5).json()
+    vm = trouver_vm(conteneur["Name"].lstrip("/"), id_cluster_docker_local())
+    if vm:
+        changer_statut_vm(vm["id"], "active")
     return {
         "id": data["Id"],
         "name": data["Name"].lstrip("/"),
@@ -129,6 +137,9 @@ async def demarrerConteneur(id: str, role: str = Depends(exiger_admin)):
 
 @app.delete("/containers/{id}", status_code=204)
 async def supprimerConteneur(id: str, role: str = Depends(exiger_admin)):
-    get_managed_container(id)
+    conteneur = get_managed_container(id)
     requests.delete(DOCKER + f"/containers/{id}", params={"force": "true"}, timeout=30).raise_for_status()
+    vm = trouver_vm(conteneur["Name"].lstrip("/"), id_cluster_docker_local())
+    if vm:
+        supprimer_vm(vm["id"])
     return Response(status_code=204)
