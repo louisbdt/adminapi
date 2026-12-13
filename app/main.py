@@ -5,7 +5,8 @@ import json
 from app.netbox_client import id_cluster_docker_local, creer_vm, trouver_vm, changer_statut_vm, supprimer_vm
 from typing import Literal
 from pydantic import BaseModel, Field
-from app.securite import exiger_lecture, exiger_admin
+from app.securite import exiger_lecture, exiger_admin, WEBHOOK_SECRET
+from fastapi import FastAPI, HTTPException, Response, Depends, Header
 
 DOCKER = os.environ.get("DOCKER_API_URL", "http://127.0.0.1:2375")
 
@@ -18,6 +19,10 @@ Image = Literal["nginx:alpine", "redis:alpine", "httpd:alpine"]
 class ConteneurACreer(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{1,30}$")
     image: Image
+
+class Alerte(BaseModel):
+    alert: Literal["container_down"]
+    container: str = Field(pattern=r"^[a-z][a-z0-9-]{1,30}$")
 
 
 def get_managed_container(id: str) -> dict:
@@ -143,3 +148,18 @@ async def supprimerConteneur(id: str, role: str = Depends(exiger_admin)):
     if vm:
         supprimer_vm(vm["id"])
     return Response(status_code=204)
+
+@app.post("/webhooks/alerts", status_code=202)
+async def recevoir_alerte(alerte: Alerte, x_webhook_secret: str | None = Header(default=None)):
+    if x_webhook_secret != WEBHOOK_SECRET:
+        raise HTTPException(status_code=401)
+    conteneur = get_managed_container(alerte.container)
+    if conteneur["State"]["Status"] == "running":
+        return
+
+    requests.post(DOCKER + f"/containers/{alerte.container}/start", timeout=10).raise_for_status()
+
+    vm = trouver_vm(conteneur["Name"].lstrip("/"), id_cluster_docker_local())
+    if vm:
+        changer_statut_vm(vm["id"], "active")
+    
