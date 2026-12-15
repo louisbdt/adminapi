@@ -28,6 +28,12 @@ class Alerte(BaseModel):
     container: str = Field(pattern=r"^[a-z][a-z0-9-]{1,30}$")
 
 
+ERREUR_401 = {401: {"description": "Token absent ou inconnu"}}
+ERREUR_403 = {403: {"description": "Token valide mais rôle insuffisant"}}
+ERREUR_404 = {404: {"description": "Conteneur inconnu ou non géré par l'API"}}
+ERREUR_409 = {409: {"description": "Conflit avec l'état actuel du conteneur"}}
+
+
 def get_managed_container(id: str) -> dict:
     response = requests.get(DOCKER + f"/containers/{id}/json", timeout=5)
     if response.status_code == 404:
@@ -41,11 +47,15 @@ def get_managed_container(id: str) -> dict:
 
     return data
 
-@app.get("/health")
+@app.get("/health", summary="Vérifie que l'API répond")
 async def root():
     return {"status": "ok"}
 
-@app.get("/containers")
+@app.get(
+    "/containers",
+    summary="Liste les conteneurs gérés par l'API",
+    responses=ERREUR_401,
+)
 async def getContainers(role: str = Depends(exiger_lecture)):
     response = requests.get(DOCKER + "/containers/json", params={
     "all": "true",
@@ -60,7 +70,11 @@ async def getContainers(role: str = Depends(exiger_lecture)):
         result.append(conteneur)
     return result
 
-@app.get("/containers/{id}")
+@app.get(
+    "/containers/{id}",
+    summary="Donne les détails d'un conteneur géré",
+    responses=ERREUR_401 | ERREUR_404,
+)
 async def getContainer(id: str, role: str = Depends(exiger_lecture)):
     response = requests.get(DOCKER + f"/containers/{id}/json", timeout=5)
     if response.status_code == 404:
@@ -79,7 +93,12 @@ async def getContainer(id: str, role: str = Depends(exiger_lecture)):
         "state": data["State"]["Status"],
     }
 
-@app.post("/containers", status_code=201)
+@app.post(
+    "/containers",
+    status_code=201,
+    summary="Crée et démarre un nouveau conteneur",
+    responses=ERREUR_401 | ERREUR_403 | ERREUR_409,
+)
 async def creerConteneur(demande: ConteneurACreer, role: str = Depends(exiger_admin)):
     corps = {"Image": demande.image, "Labels": {"adminapi.managed": "true"}}
     response = requests.post(
@@ -104,7 +123,11 @@ async def creerConteneur(demande: ConteneurACreer, role: str = Depends(exiger_ad
         "state": data["State"]["Status"],
     }
 
-@app.post("/containers/{id}/stop")
+@app.post(
+    "/containers/{id}/stop",
+    summary="Arrête un conteneur géré",
+    responses=ERREUR_401 | ERREUR_403 | ERREUR_404 | ERREUR_409,
+)
 async def arreterConteneur(id: str, role: str = Depends(exiger_admin)):
     conteneur = get_managed_container(id)
     response = requests.post(DOCKER + f"/containers/{id}/stop", params={"t": 2}, timeout=30)
@@ -124,7 +147,11 @@ async def arreterConteneur(id: str, role: str = Depends(exiger_admin)):
     }
 
 
-@app.post("/containers/{id}/start")
+@app.post(
+    "/containers/{id}/start",
+    summary="Démarre un conteneur géré arrêté",
+    responses=ERREUR_401 | ERREUR_403 | ERREUR_404 | ERREUR_409,
+)
 async def demarrerConteneur(id: str, role: str = Depends(exiger_admin)):
     conteneur = get_managed_container(id)
     response = requests.post(DOCKER + f"/containers/{id}/start", timeout=10)
@@ -143,7 +170,12 @@ async def demarrerConteneur(id: str, role: str = Depends(exiger_admin)):
         "state": data["State"]["Status"],
     }
 
-@app.delete("/containers/{id}", status_code=204)
+@app.delete(
+    "/containers/{id}",
+    status_code=204,
+    summary="Supprime un conteneur géré",
+    responses=ERREUR_401 | ERREUR_403 | ERREUR_404,
+)
 async def supprimerConteneur(id: str, role: str = Depends(exiger_admin)):
     conteneur = get_managed_container(id)
     requests.delete(DOCKER + f"/containers/{id}", params={"force": "true"}, timeout=30).raise_for_status()
@@ -152,7 +184,12 @@ async def supprimerConteneur(id: str, role: str = Depends(exiger_admin)):
         supprimer_vm(vm["id"])
     return Response(status_code=204)
 
-@app.post("/webhooks/alerts", status_code=202)
+@app.post(
+    "/webhooks/alerts",
+    status_code=202,
+    summary="Reçoit une alerte et redémarre le conteneur concerné",
+    responses=ERREUR_401 | ERREUR_404,
+)
 async def recevoir_alerte(alerte: Alerte, x_webhook_secret: str | None = Header(default=None)):
     global remediations
     if x_webhook_secret != WEBHOOK_SECRET:
