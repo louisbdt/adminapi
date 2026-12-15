@@ -7,10 +7,13 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from app.securite import exiger_lecture, exiger_admin, WEBHOOK_SECRET
 from fastapi import FastAPI, HTTPException, Response, Depends, Header
+from fastapi.responses import PlainTextResponse
 
 DOCKER = os.environ.get("DOCKER_API_URL", "http://127.0.0.1:2375")
 
 app = FastAPI()
+
+remediations = 0  # counter en mémoire : repart de zéro au redémarrage, et c'est normal
 
 
 Image = Literal["nginx:alpine", "redis:alpine", "httpd:alpine"]
@@ -151,6 +154,7 @@ async def supprimerConteneur(id: str, role: str = Depends(exiger_admin)):
 
 @app.post("/webhooks/alerts", status_code=202)
 async def recevoir_alerte(alerte: Alerte, x_webhook_secret: str | None = Header(default=None)):
+    global remediations
     if x_webhook_secret != WEBHOOK_SECRET:
         raise HTTPException(status_code=401)
     conteneur = get_managed_container(alerte.container)
@@ -158,8 +162,37 @@ async def recevoir_alerte(alerte: Alerte, x_webhook_secret: str | None = Header(
         return
 
     requests.post(DOCKER + f"/containers/{alerte.container}/start", timeout=10).raise_for_status()
+    remediations += 1
 
     vm = trouver_vm(conteneur["Name"].lstrip("/"), id_cluster_docker_local())
     if vm:
         changer_statut_vm(vm["id"], "active")
     
+
+
+@app.get(
+    "/metrics",
+    summary="Métriques au format Prometheus (conteneurs gérés, remédiations)",
+    response_class=PlainTextResponse,
+)
+async def metriques():
+    response = requests.get(DOCKER + "/containers/json", params={
+        "all": "true",
+        "filters": '{"label":["adminapi.managed=true"]}',
+    }, timeout=5)
+    response.raise_for_status()
+
+    etats = {"running": 0, "exited": 0}
+    for conteneur in response.json():
+        etat = conteneur["State"]
+        etats[etat] = etats.get(etat, 0) + 1
+
+    lignes = [
+        "# HELP adminapi_containers Nombre de conteneurs gérés, par état.",
+        "# TYPE adminapi_containers gauge",
+        *[f'adminapi_containers{{state="{etat}"}} {n}' for etat, n in sorted(etats.items())],
+        "# HELP adminapi_remediations_total Redémarrages déclenchés par une alerte.",
+        "# TYPE adminapi_remediations_total counter",
+        f"adminapi_remediations_total {remediations}",
+    ]
+    return "\n".join(lignes) + "\n"
